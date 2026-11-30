@@ -6,6 +6,9 @@ Launched by scripts/ue_shot.sh, which sets VFX_SHOT to a config JSON:
    "camera": {"at": [-350, 0, 120], "pitch": 0, "yaw": 0, "fov": 60},
    "size": [1280, 720],
    "backdrop": false,                       true adds a lit grey floor and wall behind the effect
+   "time_dilation": 1.0,                    below 1 runs the world in slow motion (times stay in game
+                                            seconds). Use about 0.2 for fast-moving emitters: offscreen
+                                            frames are long, and a trail lags its emitter by one frame
    "systems": [
      {"path": "/Game/VFX/Systems/NS_X", "at": [0, 0, 100], "rot": [0, 0, 0],        roll, pitch, yaw
       "swing": {"axis": "yaw", "from": -90, "to": 120, "start": 0.5, "time": 0.3,
@@ -122,10 +125,13 @@ def tick(dt):
                 log("simulate never started")
                 finish()
             return
+        dilation = float(CFG.get("time_dilation", 1.0))
         if S["t"] is None:
             S["t"] = 0.0
             log("play started; actors", sorted(actors))
-        S["t"] += dt
+            if dilation != 1.0:
+                unreal.GameplayStatics.set_global_time_dilation(world, dilation)
+        S["t"] += dt * dilation
         t = S["t"]
         for i, s in enumerate(CFG["systems"]):
             a = actors.get(i)
@@ -154,7 +160,7 @@ def tick(dt):
             unreal.RenderingLibrary.export_render_target(world, S["rt"], OUT, name)
             log("shot", name, "t=%.3f" % t)
             S["taken"] += 1
-        if S["taken"] >= len(S["shots"]) or S["wall"] > 120:
+        if S["taken"] >= len(S["shots"]) or S["wall"] > 120 / min(1.0, dilation):
             finish()
     except Exception:  # noqa: BLE001
         log(traceback.format_exc())

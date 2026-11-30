@@ -156,6 +156,11 @@ MASTERS = {
     "sprite_alpha": ("M_VFX_Sprite_Alpha", "sprite", False),
     "panner_add": ("M_VFX_Panner_Add", "panner", True),
     "panner_alpha": ("M_VFX_Panner_Alpha", "panner", False),
+    "sprite_toon": ("M_VFX_Sprite_Toon", "toon", False),
+    "sprite_flow": ("M_VFX_Sprite_Flow", "flow", False),
+    "mesh_flow": ("M_VFX_Mesh_Flow", "mesh_flow", False),
+    "card_alpha": ("M_VFX_Card_Alpha", "card", False),
+    "card_add": ("M_VFX_Card_Add", "card", True),
 }
 
 
@@ -262,6 +267,360 @@ def _build_sprite(g, additive):
     _erode_and_finish(g, tex, "A", tex, additive)
 
 
+def _build_toon(g, additive):
+    """Cel-shaded sprite: the texture's alpha is a height map (0 at the rim, 1 at the heart) cut
+    into a crisp silhouette and three flat colour bands. Erode lowers the whole map, so the heart
+    goes first and the shape shrinks inward with a hard edge instead of fading."""
+    tex = g.node(unreal.MaterialExpressionTextureSampleParameterSubUV, parameter_name="Texture",
+                 blend=True, group="VFX")
+    dyn = _dynamic(g)
+    pc = g.node(unreal.MaterialExpressionParticleColor)
+    soft = g.scalar("ErodeSoftness", 0.04)
+    v = g.node(unreal.MaterialExpressionSubtract)
+    g.link(tex, "A", v, "A")
+    g.link(dyn, "R", v, "B")
+
+    def step(threshold):
+        d = v
+        if threshold is not None:
+            d = g.node(unreal.MaterialExpressionSubtract)
+            g.link(v, "", d, "A")
+            g.link(threshold, "", d, "B")
+        div = g.node(unreal.MaterialExpressionDivide)
+        g.link(d, "", div, "A")
+        g.link(soft, "", div, "B")
+        return _saturate(g, div)
+
+    def colour(name, default):
+        return g.node(unreal.MaterialExpressionVectorParameter, parameter_name=name,
+                      default_value=unreal.LinearColor(*default), group="VFX")
+
+    def lerp(a, b, alpha):
+        n = g.node(unreal.MaterialExpressionLinearInterpolate)
+        g.link(a, "", n, "A")
+        g.link(b, "", n, "B")
+        g.link(alpha, "", n, "Alpha")
+        return n
+
+    alpha = g.mul(step(None), pc, "", "A")
+    fade = g.node(unreal.MaterialExpressionDepthFade)
+    g.link(alpha, "", fade, "Opacity")
+    g.link(g.scalar("SoftDistance", 20.0), "", fade, "FadeDistance")
+    sw = g.node(unreal.MaterialExpressionStaticSwitchParameter, parameter_name="SoftParticles",
+                default_value=False, group="VFX")
+    g.link(fade, "", sw, "True")
+    g.link(alpha, "", sw, "False")
+    col = lerp(colour("ColorA", (0.9, 0.12, 0.02, 1.0)), colour("ColorB", (1.0, 0.5, 0.05, 1.0)),
+               step(g.scalar("BandB", 0.22)))
+    col = lerp(col, colour("ColorC", (1.0, 0.92, 0.5, 1.0)), step(g.scalar("BandC", 0.5)))
+    col = g.mul(col, pc, "", "")
+    col = g.mul(col, g.scalar("EmissiveBoost", 1.0), "", "")
+    col = g.mul(col, dyn, "", "G")
+    g.out(col, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    g.out(sw, unreal.MaterialProperty.MP_OPACITY)
+
+
+def _build_card(g, additive):
+    """The animated card: one texture slid, bent and wiped across a quad, ribbon or mesh by the
+    particle, the way shipped effect packs build shockwaves, sweeps, rings and slashes.
+
+    Main texture (a gradient strip, a streak sheet, a shape) -> optional polar UVs -> UV bias ->
+    tile and offset -> noise distortion -> optional clamp, so the texture can slide on and off
+    the card -> times a mask (the silhouette of the card) -> erosion -> separate contrast shaping
+    for opacity and brightness -> particle colour or a three-colour ramp.
+
+    Dynamic parameters. Slot 0 matches the other masters: x Erode, y Boost, z main offset U,
+    w main offset V. Slot 1: x noise offset U, y noise offset V, z extra distortion (added to 1,
+    so 0 changes nothing and -1 switches distortion off), w detail offset V.
+    """
+    white = unreal.load_asset("/Engine/EngineResources/WhiteSquareTexture")
+    dyn0 = _dynamic(g)
+    dyn1 = g.node(unreal.MaterialExpressionDynamicParameter, parameter_index=1,
+                  param_names=["NoiseOffsetU", "NoiseOffsetV", "ExtraDistort", "DetailOffsetV"],
+                  default_value=unreal.LinearColor(0.0, 0.0, 0.0, 0.0))
+    pc = g.node(unreal.MaterialExpressionParticleColor)
+    tc = g.node(unreal.MaterialExpressionTextureCoordinate)
+
+    def const(v):
+        return g.node(unreal.MaterialExpressionConstant, r=v)
+
+    def one(cls, a, a_out=""):
+        n = g.node(cls)
+        g.link(a, a_out, n, "")
+        return n
+
+    def append(a, a_out, b, b_out):
+        n = g.node(unreal.MaterialExpressionAppendVector)
+        g.link(a, a_out, n, "A")
+        g.link(b, b_out, n, "B")
+        return n
+
+    def channel(which, source):
+        n = g.node(unreal.MaterialExpressionComponentMask, r=which == "r", g=which == "g", b=False, a=False)
+        g.link(source, "", n, "")
+        return n
+
+    def add(a, b, a_out="", b_out=""):
+        return g.op(unreal.MaterialExpressionAdd, a, b, a_out, b_out)
+
+    def sub(a, b, a_out="", b_out=""):
+        return g.op(unreal.MaterialExpressionSubtract, a, b, a_out, b_out)
+
+    def power(base, exponent):
+        n = g.node(unreal.MaterialExpressionPower)
+        g.link(base, "", n, "Base")
+        g.link(exponent, "", n, "Exp")
+        return n
+
+    def lerp(a, b, alpha, a_out="", b_out=""):
+        n = g.node(unreal.MaterialExpressionLinearInterpolate)
+        g.link(a, a_out, n, "A")
+        g.link(b, b_out, n, "B")
+        g.link(alpha, "", n, "Alpha")
+        return n
+
+    def switch(name, default, when_true, when_false):
+        n = g.node(unreal.MaterialExpressionStaticSwitchParameter, parameter_name=name,
+                   default_value=default, group="VFX")
+        g.link(when_true, "", n, "True")
+        g.link(when_false, "", n, "False")
+        return n
+
+    def sample(name, uvs):
+        t = g.node(unreal.MaterialExpressionTextureSampleParameter2D, parameter_name=name, group="VFX")
+        if white and name != "Texture":
+            t.set_editor_property("texture", white)
+        g.link(uvs, "", t, "UVs")
+        return t
+
+    # polar: U is the angle round the centre, V the distance from it (0 centre, 1 edge)
+    centred = sub(tc, const(0.5))
+    cu, cv = channel("r", centred), channel("g", centred)
+    dot = g.node(unreal.MaterialExpressionDotProduct)
+    g.link(centred, "", dot, "A")
+    g.link(centred, "", dot, "B")
+    radius = g.mul(one(unreal.MaterialExpressionSquareRoot, dot), const(2.0))
+    atan = g.node(unreal.MaterialExpressionArctangent2)
+    g.link(cv, "", atan, "Y")
+    g.link(cu, "", atan, "X")
+    angle = add(g.mul(atan, const(0.15915494)), const(0.5))
+    uv = switch("Polar", False, append(angle, "", radius, ""), tc)
+
+    # bias: pow per axis squeezes the texture toward one end (1 = none)
+    uv = append(power(_saturate(g, channel("r", uv)), g.scalar("BiasPowU", 1.0)), "",
+                power(_saturate(g, channel("g", uv)), g.scalar("BiasPowV", 1.0)), "")
+
+    # noise: its own tile, an optional steady scroll, and a per-particle offset
+    noise_uv = add(g.mul(uv, append(g.scalar("NoiseTileU", 1.0), "", g.scalar("NoiseTileV", 1.0), "")),
+                   append(dyn1, "R", dyn1, "G"))
+    pan = g.node(unreal.MaterialExpressionPanner)
+    g.link(noise_uv, "", pan, "Coordinate")
+    g.link(append(g.scalar("NoiseSpeedU", 0.0), "", g.scalar("NoiseSpeedV", 0.0), ""), "", pan, "Speed")
+    noise = sample("Noise", pan)
+    bend = g.mul(sub(noise, const(0.5), "R", ""), add(const(1.0), dyn1, "", "B"))
+    bend = append(g.mul(bend, g.scalar("DistortU", 0.0)), "", g.mul(bend, g.scalar("DistortV", 0.0)), "")
+
+    # main texture: tile, static offset, per-particle offset, distortion
+    main_uv = add(g.mul(uv, append(g.scalar("TileU", 1.0), "", g.scalar("TileV", 1.0), "")),
+                  append(g.scalar("OffsetU", 0.0), "", g.scalar("OffsetV", 0.0), ""))
+    main_uv = add(add(main_uv, append(dyn0, "B", dyn0, "A")), bend)
+    main = sample("Texture", main_uv)
+    value = lerp(main, main, g.scalar("TextureUseAlpha", 1.0), "R", "A")
+
+    def inside(axis):
+        # 1 while the coordinate is within 0..1, 0 outside: the texture does not repeat there
+        d = sub(const(0.5), one(unreal.MaterialExpressionAbs, sub(channel(axis, main_uv), const(0.5))))
+        return _saturate(g, g.mul(d, const(200.0)))
+
+    value = g.mul(value, switch("ClampU", False, inside("r"), const(1.0)))
+    value = g.mul(value, switch("ClampV", False, inside("g"), const(1.0)))
+    mask = sample("Mask", tc)
+    value = g.mul(value, lerp(mask, mask, g.scalar("MaskUseAlpha", 1.0), "R", "A"))
+    value = _saturate(g, value)
+
+    # erosion, then contrast: pow(v, hardness) * core + v * base, separately for opacity and glow
+    v = _saturate(g, sub(value, dyn0, "", "R"))
+    edge_div = g.node(unreal.MaterialExpressionDivide)
+    g.link(v, "", edge_div, "A")
+    g.link(g.scalar("ErodeSoftness", 0.1), "", edge_div, "B")
+    edge = _saturate(g, edge_div)
+
+    def shaped(prefix, hardness, core, base):
+        return add(g.mul(power(v, g.scalar(prefix + "Hardness", hardness)), g.scalar(prefix + "Core", core)),
+                   g.mul(v, g.scalar(prefix + "Base", base)))
+
+    alpha = g.mul(g.mul(_saturate(g, shaped("Opacity", 1.0, 0.0, 1.0)), edge), pc, "", "A")
+    fade = g.node(unreal.MaterialExpressionDepthFade)
+    g.link(alpha, "", fade, "Opacity")
+    g.link(g.scalar("SoftDistance", 40.0), "", fade, "FadeDistance")
+    sw = switch("SoftParticles", False, fade, alpha)
+
+    def colour(name, default):
+        return g.node(unreal.MaterialExpressionVectorParameter, parameter_name=name,
+                      default_value=unreal.LinearColor(*default), group="VFX")
+
+    band_soft = g.scalar("BandSoftness", 0.12)
+
+    def step(threshold):
+        div = g.node(unreal.MaterialExpressionDivide)
+        g.link(sub(v, threshold), "", div, "A")
+        g.link(band_soft, "", div, "B")
+        return _saturate(g, div)
+
+    ramp = lerp(colour("ColorA", (0.75, 0.07, 0.02, 1.0)), colour("ColorB", (1.0, 0.38, 0.04, 1.0)),
+                step(g.scalar("BandB", 0.1)))
+    ramp = lerp(ramp, colour("ColorC", (1.0, 0.85, 0.35, 1.0)), step(g.scalar("BandC", 0.4)))
+    glow = shaped("Emissive", 2.0, 0.0, 1.0)
+    # with the ramp, the ramp sets the tone and the heat term only adds brightness at the heart
+    heat = add(const(1.0), g.mul(power(v, g.scalar("RampHeatHardness", 2.0)), g.scalar("RampHeat", 0.0)))
+    lit = switch("UseRamp", False, g.mul(ramp, heat), glow)
+    detail_uv = add(g.mul(uv, append(g.scalar("DetailTileU", 1.0), "", g.scalar("DetailTileV", 1.0), "")),
+                    append(const(0.0), "", dyn1, "A"))
+    detail = sample("Detail", add(detail_uv, bend))
+    detail_mod = lerp(const(1.0), g.mul(detail, const(2.0), "R", ""), g.scalar("DetailAmount", 0.0))
+    col = g.mul(g.mul(lit, detail_mod), pc)
+    col = g.mul(col, g.scalar("EmissiveBoost", 1.0))
+    col = g.mul(col, dyn0, "", "G")
+    if additive:
+        col = g.mul(col, sw)
+    g.out(col, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    g.out(sw, unreal.MaterialProperty.MP_OPACITY)
+
+
+def _build_mesh_flow(g, additive):
+    """The flow material for a mesh shell (a sphere around a projectile). It ignores the mesh's UVs,
+    which on stock shapes are split and mirrored, and works from position on the mesh: the noise
+    streams along the mesh's Z axis, and the shell is whole at +Z and eaten open toward -Z.
+    Extra scalars: MeshSize (the mesh's extent in cm), OpenAt (0 = tail, 1 = nose: where the shell
+    starts to open), OpenWidth (how gradually) and EdgeAmount (how far the noise eats in from the
+    silhouette; 0 leaves the mesh's own outline)."""
+    _build_flow(g, additive, mesh=True)
+
+
+def _build_flow(g, additive, mesh=False):
+    """Living stylized shape: one mask (alpha = height, 0 at the rim to 1 at the heart) that scrolling
+    noise bends and eats into, coloured by a three-colour ramp with soft blends. Nothing is baked:
+    the same mask is a different, moving flame on every particle. Dynamic parameter: x Erode,
+    y Boost, z and w a per-particle offset into the noise (give each particle its own)."""
+    dyn = _dynamic(g)
+    pc = g.node(unreal.MaterialExpressionParticleColor)
+    tc = g.node(unreal.MaterialExpressionTextureCoordinate)
+    white = unreal.load_asset("/Engine/EngineResources/WhiteSquareTexture")
+
+    def const(v):
+        return g.node(unreal.MaterialExpressionConstant, r=v)
+
+    def append(a, a_out, b, b_out):
+        n = g.node(unreal.MaterialExpressionAppendVector)
+        g.link(a, a_out, n, "A")
+        g.link(b, b_out, n, "B")
+        return n
+
+    def noise(coordinate, speed):
+        pan = g.node(unreal.MaterialExpressionPanner)
+        g.link(coordinate, "", pan, "Coordinate")
+        g.link(speed, "", pan, "Speed")
+        t = g.node(unreal.MaterialExpressionTextureSampleParameter2D, parameter_name="Noise", group="VFX")
+        if white:
+            t.set_editor_property("texture", white)
+        g.link(pan, "", t, "UVs")
+        return t
+
+    axis = None
+    if mesh:
+        # position on the mesh, in units of its size: x, y across (-0.5..0.5), z along
+        pos = g.node(unreal.MaterialExpressionDivide)
+        # the mesh-local position only exists in the vertex shader: carry it across explicitly
+        carried = g.node(unreal.MaterialExpressionVertexInterpolator)
+        g.link(g.node(unreal.MaterialExpressionPreSkinnedPosition), "", carried, "")
+        g.link(carried, "", pos, "A")
+        g.link(g.scalar("MeshSize", 100.0), "", pos, "B")
+
+        def channel(which, source):
+            # every flag is set: the node's own defaults are not all off
+            n = g.node(unreal.MaterialExpressionComponentMask, r=which == "r", g=which == "g",
+                       b=which == "b", a=False)
+            g.link(source, "", n, "")
+            return n
+        px, py, pz = channel("r", pos), channel("g", pos), channel("b", pos)
+        tc = append(g.op(unreal.MaterialExpressionAdd, px, g.mul(py, const(0.6))), "", pz, "")
+        axis = g.op(unreal.MaterialExpressionAdd, pz, const(0.5))          # 0 at the tail, 1 at the nose
+    base = g.op(unreal.MaterialExpressionAdd, g.mul(tc, g.scalar("NoiseTile", 1.0)), append(dyn, "B", dyn, "A"))
+    speed = append(g.scalar("NoiseSpeedU", 0.0), "", g.scalar("NoiseSpeedV", 0.6), "")
+    n_a = noise(base, speed)
+    n_b = noise(g.mul(base, const(1.7)), g.mul(speed, const(1.6)))
+    bend = g.op(unreal.MaterialExpressionSubtract, append(n_a, "R", n_b, "R"), const(0.5))
+    bend = g.mul(bend, g.scalar("DistortAmount", 0.12))
+    if mesh:
+        # height = how far this point is ahead of the opening, pushed around by the noise
+        bend_r = channel("r", bend)
+        ahead = g.op(unreal.MaterialExpressionSubtract, g.op(unreal.MaterialExpressionAdd, axis, bend_r),
+                     g.scalar("OpenAt", 0.35))
+        div = g.node(unreal.MaterialExpressionDivide)
+        g.link(ahead, "", div, "A")
+        g.link(g.scalar("OpenWidth", 0.45), "", div, "B")
+        # the silhouette: where the surface turns away from the camera the height drops, so the
+        # noise eats the outline ragged instead of leaving the mesh's clean edge. EdgeAmount 0 = off.
+        rim = g.node(unreal.MaterialExpressionFresnel, exponent=1.6, base_reflect_fraction=0.0)
+        keep = g.node(unreal.MaterialExpressionOneMinus)
+        g.link(_saturate(g, g.mul(rim, g.scalar("EdgeAmount", 1.3))), "", keep, "")
+        shape, shape_out = g.mul(_saturate(g, div), keep), ""
+    else:
+        shape, shape_out = g.node(unreal.MaterialExpressionTextureSampleParameter2D, parameter_name="Texture",
+                                  group="VFX"), "A"
+        g.link(g.op(unreal.MaterialExpressionAdd, tc, bend), "", shape, "UVs")
+    mod = g.node(unreal.MaterialExpressionLinearInterpolate)
+    g.link(const(1.0), "", mod, "A")
+    g.link(g.mul(n_b, const(2.0), "R", ""), "", mod, "B")
+    g.link(g.scalar("NoiseAmount", 0.5), "", mod, "Alpha")
+    value = _saturate(g, g.mul(shape, mod, shape_out, ""))
+
+    v = g.node(unreal.MaterialExpressionSubtract)
+    g.link(value, "", v, "A")
+    g.link(dyn, "R", v, "B")
+    edge_soft = g.scalar("ErodeSoftness", 0.05)
+    band_soft = g.scalar("BandSoftness", 0.12)
+
+    def step(threshold, soft):
+        d = v
+        if threshold is not None:
+            d = g.node(unreal.MaterialExpressionSubtract)
+            g.link(v, "", d, "A")
+            g.link(threshold, "", d, "B")
+        div = g.node(unreal.MaterialExpressionDivide)
+        g.link(d, "", div, "A")
+        g.link(soft, "", div, "B")
+        return _saturate(g, div)
+
+    def colour(name, default):
+        return g.node(unreal.MaterialExpressionVectorParameter, parameter_name=name,
+                      default_value=unreal.LinearColor(*default), group="VFX")
+
+    def lerp(a, b, alpha):
+        n = g.node(unreal.MaterialExpressionLinearInterpolate)
+        g.link(a, "", n, "A")
+        g.link(b, "", n, "B")
+        g.link(alpha, "", n, "Alpha")
+        return n
+
+    alpha = g.mul(step(None, edge_soft), pc, "", "A")
+    fade = g.node(unreal.MaterialExpressionDepthFade)
+    g.link(alpha, "", fade, "Opacity")
+    g.link(g.scalar("SoftDistance", 20.0), "", fade, "FadeDistance")
+    sw = g.node(unreal.MaterialExpressionStaticSwitchParameter, parameter_name="SoftParticles",
+                default_value=False, group="VFX")
+    g.link(fade, "", sw, "True")
+    g.link(alpha, "", sw, "False")
+    col = lerp(colour("ColorA", (0.75, 0.07, 0.02, 1.0)), colour("ColorB", (1.0, 0.38, 0.04, 1.0)),
+               step(g.scalar("BandB", 0.1), band_soft))
+    col = lerp(col, colour("ColorC", (1.0, 0.85, 0.35, 1.0)), step(g.scalar("BandC", 0.4), band_soft))
+    col = g.mul(col, pc, "", "")
+    col = g.mul(col, g.scalar("EmissiveBoost", 1.0), "", "")
+    col = g.mul(col, dyn, "", "G")
+    g.out(col, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    g.out(sw, unreal.MaterialProperty.MP_OPACITY)
+
+
 def _build_panner(g, additive):
     dyn = _dynamic(g)
 
@@ -337,12 +696,14 @@ def ensure_masters(dest, rebuild=False):
         mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE if additive
                                 else unreal.BlendMode.BLEND_TRANSLUCENT)
         mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-        mat.set_editor_property("two_sided", True)
+        # a mesh shell shows its outside only: drawing both sides of a translucent mesh at once
+        # sorts wrongly triangle by triangle and shows as blocky seams
+        mat.set_editor_property("two_sided", kind != "mesh_flow")
         for flag in ("used_with_niagara_sprites", "used_with_niagara_mesh_particles",
                      "used_with_niagara_ribbons"):
             mat.set_editor_property(flag, True)
         g = Graph(mat)
-        (_build_sprite if kind == "sprite" else _build_panner)(g, additive)
+        {"sprite": _build_sprite, "panner": _build_panner, "toon": _build_toon, "flow": _build_flow, "mesh_flow": _build_mesh_flow, "card": _build_card}[kind](g, additive)
         unreal.MaterialEditingLibrary.layout_material_expressions(mat)
         unreal.MaterialEditingLibrary.recompile_material(mat)
         eal.save_asset(path, only_if_is_dirty=False)
@@ -521,6 +882,27 @@ class Stack:
         self.system = system
         self.emitter = emitter
         self._topo = {}
+        self.last_constant = None
+
+    def commit(self):
+        """Call after the last edit of an emitter: sends its most recent plain number once more.
+
+        Found by test in 5.8: a curve, expression or other dynamic input changes the emitter's
+        graph, but that change only reaches the compiled effect once a plain constant is set on
+        the emitter afterwards. An emitter whose last edit was a dynamic input ran that input (and
+        every dynamic input since the last constant) at its old constant value, with a clean
+        compile report. Re-sending a constant that was already sent is the fix that held up; writing
+        some other constant read back from the emitter broke systems on their second rebuild."""
+        if self.last_constant:
+            script, module, names, data = self.last_constant
+            # the value has to change for the edit to count: move it, then put it back
+            moved = json.loads(json.dumps(data))
+            moved["value"]["value"] = moved["value"]["value"] + 1
+            self.send(script, module, names, moved)
+            self.send(script, module, names, data)
+        else:
+            warn("%s: no numeric constant was set on this emitter, so a curve or expression set "
+                 "last may not take effect. Set any plain number on it." % (self.emitter or "<system>"))
 
     def where(self, script, module, names):
         return "%s/%s/%s/%s" % (self.emitter or "<system>", script, module, ".".join(names))
@@ -658,7 +1040,8 @@ class Stack:
                 if kind in (None, "enum"):
                     err("%s: cannot write %r to input of type %s; use {\"raw\": ...}" % (where, v, type_ref))
                     return
-                self.send(script, module, names, plain(kind, v))
+                if self.send(script, module, names, plain(kind, v)) and kind in ("float", "int"):
+                    self.last_constant = (script, module, list(names), plain(kind, v))
         except Exception as ex:  # noqa: BLE001 - keep going so one bad value does not hide the rest
             err("%s: %s" % (where, ex))
 
@@ -673,6 +1056,8 @@ SCRIPTS = {"emitter_spawn": "EmitterSpawnScript", "emitter_update": "EmitterUpda
 def fix_refs(props):
     """Turn '/Game/..' strings inside renderer/emitter property dicts into {'refPath': ...}."""
     if isinstance(props, dict):
+        if set(props) == {"refPath"} and isinstance(props["refPath"], str):
+            return {"refPath": obj_path(props["refPath"])}      # already a reference: do not wrap twice
         return {k: fix_refs(v) for k, v in props.items()}
     if isinstance(props, list):
         return [fix_refs(v) for v in props]
@@ -833,6 +1218,7 @@ def build_emitter(system, em):
             topo = retopo()
         else:
             err("%s: unknown module op %s" % (name, list(op)))
+    stack.commit()
 
 
 def build_system(recipe):
@@ -887,6 +1273,7 @@ def build_system(recipe):
         for iname, val in (op.get("inputs") or {}).items():
             sys_stack.set(script, op["set"], [iname], val)
 
+
     if eal.save_asset(path, only_if_is_dirty=False):
         done("niagara system " + path)
         BUILT.append(system)
@@ -913,17 +1300,24 @@ class Checker:
     call returns. Start them, then let the editor tick until they complete.
     """
 
-    def __init__(self, systems, on_finished, timeout=120.0):
+    def __init__(self, systems, on_finished, timeout=240.0):
         self.on_finished = on_finished
         self.left = timeout
+        self.systems = list(systems)
+        self.start()
+        self.handle = unreal.register_slate_post_tick_callback(self.tick)
+
+    def start(self):
+        # keep the finished results of an earlier round alive: letting them be collected while
+        # the registry still tracks them asserts in the engine
+        self.kept = getattr(self, "kept", []) + getattr(self, "jobs", [])
         self.jobs = []
-        for system in systems:
+        for system in self.systems:
             trace("check " + system)
             payload = json.dumps({"system": {"refPath": system}})
             self.jobs.append({"system": system,
                               "state": unreal.ToolsetRegistry.execute_tool(SYS, "GetSystemCompileState", payload),
                               "issues": None, "payload": payload})
-        self.handle = unreal.register_slate_post_tick_callback(self.tick)
 
     def tick(self, dt):
         self.left -= dt
@@ -1072,6 +1466,16 @@ def main():
         return
 
     def finish():
+        # Save again now that compiling has finished. The first save, straight after the stack
+        # edits, stores whatever was compiled at that moment, and another process loading the
+        # asset trusts it: curve and expression inputs set after the first one on a module were
+        # in the graph but not in the running effect.
+        for system in BUILT:
+            try:
+                if not unreal.EditorAssetLibrary.save_asset(pkg_path(system), only_if_is_dirty=False):
+                    err("could not re-save after compile: " + system)
+            except Exception:  # noqa: BLE001
+                err(traceback.format_exc())
         write_result()
         unreal.SystemLibrary.quit_editor()      # -ExecutePythonScript leaves the editor running
 

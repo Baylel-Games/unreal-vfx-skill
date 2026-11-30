@@ -161,6 +161,21 @@ use the spare z and w for the new feature.
   0.2 to 5 with a cubic ease-out, alpha fading from mid-life, plus a dust ring: 12 to 20 puffs
   spawned on a ring shape moving outward with heavy drag.
 
+### Area skill / ground slam (card-led)
+The layout a shipped combat pack uses (measured in `shipped-effect-anatomy.md`). About ten
+layers, most of them one particle, all `Loop Behavior` Once:
+- Ground disc: 1 sprite flat on the ground (custom facing `(0, 0, 1)`, lifted 5 cm), size 1,200,
+  life 1.5 s, a gradient wiped across it by a UV offset curve keyed at 20 percent of life.
+- Ring: 1 sprite or a ribbon of 25 points round a cylinder, expanding; life 0.7 to 1.2 s.
+- Flash: 1 glow, size 1,200 to 2,400, life 0.2 s, colour 45; a second softer one 0.1 s later.
+- Sparks: 30 to 250, velocity aligned, random frame, thrown along a cylinder's normal at 240 to
+  1,300 cm/s, curl noise, drag falling over life; life 0.3 to 4 s.
+- Debris: 15 to 50 chips, gravity -980, collision, life 2 to 5 s.
+- Dust: 35 puffs, 0.07 s late, size 600, life 1.4 to 2.5 s, in front of the ground cards.
+- Crack decal: 1, life 2.5 s, fading on a curve.
+- Light: 1, life 0.35 s, radius 450.
+Every layer gets a colour multiplier curve from 10 or more down to 1 in its first tenth.
+
 ### Aura / pickup glow (looping)
 - 1 persistent glow with a slow size pulse, a `panner_add` ring or column with slow scroll, and
   a few rising motes (`HangingParticulates` or low `SpawnRate`).

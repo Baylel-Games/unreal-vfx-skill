@@ -229,6 +229,80 @@ rebuilding it. Systems built in the same job are checked automatically.
 - The editor may be localised, in which case tool descriptions and enum display names come back
   translated; `ue_run.sh` passes `-culture=en` so enum display names match what you write.
 
+## Traps that produce a wrong-looking effect with a clean build
+
+Each of these compiled and reported `"ok": true`, and was only found by looking.
+
+- **A curve or expression set last on an emitter does nothing.** A dynamic input (curve,
+  `hlsl`, range, link) changes the emitter's graph, but in 5.8 the change only reaches the
+  compiled effect once a plain number on that emitter changes afterwards. An emitter whose last
+  edit was a dynamic input ran it, and every dynamic input since the last constant, at the old
+  constant value. The wrapper now ends every emitter by moving its most recently set number and
+  putting it back (`Stack.commit`), and warns if the emitter never set one. Symptom if this
+  regresses: an animated value sits at its default. Things that did **not** work: saving again
+  after the compile, toggling a module off and on, re-sending the same value, and rewriting a
+  constant read back from the emitter (that one broke the system on its second rebuild).
+- **A system that draws nothing after a rebuild** although it compiles and its emitters are
+  enabled: build the same recipe under a new name. If the copy works, the asset is damaged;
+  with the editor closed, move its `.uasset` away and build it fresh at the same path
+  (references are by path and survive).
+- **`SpriteFacingAndAlignment` with `WriteFacing` left on** gives a degenerate sprite that is
+  invisible and can stop the whole system drawing. Set `"WriteFacing": false` when only the
+  alignment is wanted.
+- **Gated inputs are refused, not ignored.** `Index 1 Param N` needs `"Write Parameter Index
+  1": "Float"` first; `Sprite Alignment` needs `"WriteAlignment": true`. The error says which
+  toggle. A deliberately wrong enum value (`"Bogus"`) makes the error list the options.
+
+- **Random frame re-picks itself.** `SubUVAnimation` in `"Random"` mode chooses a new frame every
+  0.1 s by default, so each particle flickers between shapes like a stuttering flipbook. Add
+  `"Evaluation Type": "Spawn Only"` so a particle keeps the frame it was born with.
+- **A random range in particle update is re-rolled every frame.** For a value a particle should
+  keep (a noise offset, a seed for the material), derive it from the particle instead:
+  `{"hlsl": "frac(Particles.UniqueID * 0.6180339)"}`.
+- **World vectors turned by the owner.** `AddVelocity` rotates its `Velocity` by the emitter
+  owner's rotation (`"Rotation Coordinate Space"` defaults to `Local`). A world-space vector such
+  as `Engine.Owner.Velocity` then points the wrong way whenever the owner is rotated. Set
+  `"Rotation Coordinate Space": "World"`. A test rig that never rotates the owner hides this.
+- **Owner velocity spikes.** The frame an owner spawns or is teleported, `Engine.Owner.Velocity`
+  is enormous. Anything scaled by it needs a cap, for example
+  `Engine.Owner.Velocity * (-0.2 * min(1.0, 2500.0 / max(length(Engine.Owner.Velocity), 1.0)))`.
+- **Material instances remember.** An instance is updated in place, so a parameter you delete
+  from the job keeps its last value. To turn something off, set it (`"HotColor": [0, 0, 0]`).
+- **Layers drawn in the wrong order.** Translucent layers of one system are sorted by distance,
+  so a smoke quad can cover a flame. Give each renderer a `"SortOrderHint"`; higher draws later.
+- **A translucent material on a mesh draws nothing until its shaders have compiled**, which the
+  first time takes longer than the usual 8 s wait before a shot. Shoot later (20 s or more) after
+  adding a master or using one on a mesh for the first time. A material that *failed* to compile
+  draws the engine's grey checker instead; the reason is in the shot's log under
+  `Failed to compile Material`.
+
+## Mesh layers
+
+```json
+{"name": "Shell", "template": "SimpleSpriteBurst", "properties": {"bLocalSpace": true},
+ "renderers": [{"remove": 0},
+               {"add": "NiagaraMeshRendererProperties", "set": {
+                  "Meshes": [{"mesh": {"refPath": "/Engine/BasicShapes/Sphere.Sphere"},
+                              "scale": {"x": 1.25, "y": 1.25, "z": 1.25},
+                              "rotation": {"pitch": -90, "yaw": 0, "roll": 0}}],
+                  "bOverrideMaterials": true,
+                  "OverrideMaterials": [{"explicitMat": {"refPath": "/Game/VFX/Materials/MI_X.MI_X"}}],
+                  "bCastShadows": false, "SortOrderHint": 5}}],
+ "modules": [ ]}
+```
+
+- Start from a sprite template, remove its renderer and add the mesh renderer; the sprite
+  modules that remain (`InitializeParticle`, colour, dynamic parameters) work unchanged.
+  `ScaleMeshSize` replaces `ScaleSpriteSize`.
+- The stock shapes' UVs are split and mirrored, so a texture scrolled over the engine sphere
+  shows seams. Use the `mesh_flow` master, which works from position on the mesh, or a mesh
+  authored with clean UVs.
+- A two-sided translucent mesh sorts triangle by triangle and shows blocky seams. Keep mesh
+  materials single-sided (`mesh_flow` is).
+- When extending a master for meshes: the mesh-local position (`PreSkinnedPosition`) exists
+  only in the vertex shader and must pass through a `VertexInterpolator`; a `ComponentMask`
+  node's channel flags are not all off by default, so set all four.
+
 ## Going beyond the recipe
 
 When an effect needs something the wrapper has no op for, extend `scripts/ue/vfx_job.py` rather

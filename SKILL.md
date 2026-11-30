@@ -89,7 +89,7 @@ PY="C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/ThirdParty/Python3/Win64/
 
 ## Materials
 
-The job creates four master materials once in `/Game/VFX/Materials` and any number of instances.
+The job creates its master materials once in `/Game/VFX/Materials` and any number of instances.
 Prefer a new instance over a new master.
 
 | `master` key | Use | Texture parameters |
@@ -97,12 +97,52 @@ Prefer a new instance over a new master.
 | `sprite_add` | glows, sparks, flashes, fire cores | `Texture` (SubUV aware) |
 | `sprite_alpha` | smoke, dust, debris, anything that should darken | `Texture` |
 | `panner_add` / `panner_alpha` | beams, trails, shockwave bands, auras: two scrolling layers times a mask | `Texture`, `Noise`, `Mask` |
+| `sprite_flow` | stylized fire, smoke, magic: one plain mask that scrolling noise bends and eats into, painted by a three-colour ramp. Nothing is a fixed drawing, so every particle is a different, moving shape | `Texture` (mask, alpha = height), `Noise` |
+| `mesh_flow` | the same on a mesh shell (a sphere round a projectile, a dome): the flow runs along the mesh's Z, the shell is whole at +Z and eaten open toward -Z, and the silhouette is eaten ragged. Works from position on the mesh, not its UVs. Single-sided | `Noise` |
+| `card_alpha` / `card_add` | the animated card: one texture slid, bent and wiped across a single quad, ribbon or mesh by curves on the particle. Shockwave rings, sweeps, comet tails, beams, slashes. Polar UVs, clamp, UV bias, noise distortion, mask, separate opacity and glow contrast, optional three-colour ramp | `Texture`, `Noise`, `Mask`, `Detail` |
+| `sprite_toon` | flat cel look: a height-map texture cut into a hard silhouette and three flat colour bands | `Texture` (SubUV aware, alpha = height) |
 
-Shared: scalars `EmissiveBoost`, `ErodeSoftness`, `SoftDistance`, the switch `SoftParticles`, and the
-colour `HotColor`, which is added where the shape is strongest (red particle colour plus a yellow
-`HotColor` gives a red body with yellow cores; black, the default, turns it off).
+Shared by the first four: scalars `EmissiveBoost`, `ErodeSoftness`, `SoftDistance`, the switch
+`SoftParticles`, and the colour `HotColor`, which is added where the shape is strongest (red
+particle colour plus a yellow `HotColor` gives a red body with yellow cores; black, the default,
+turns it off).
 Panner extras: `MainTileU/V`, `MainSpeedU/V`, `NoiseTileU/V`, `NoiseSpeedU/V`, `NoiseAmount`,
 `TextureUseAlpha`.
+Flow and toon: colours `ColorA` (rim), `ColorB` (body), `ColorC` (heart), thresholds `BandB` and
+`BandC`, and for flow `BandSoftness`, `NoiseTile`, `NoiseSpeedU/V`, `DistortAmount`, `NoiseAmount`.
+`mesh_flow` adds `MeshSize` (the mesh's extent in cm), `OpenAt` (0 tail to 1 nose: where the shell
+starts to open), `OpenWidth` and `EdgeAmount` (how far the noise eats in from the silhouette).
+Particle colour multiplies the ramp, so one set of textures serves every element: copy the
+instances and change three colours. In the flow masters dynamic parameter z and w are a noise
+offset: give each particle its own (`frac(Particles.UniqueID * 0.618)`) so no two match. A
+constant Erode of about 0.25 on a shell makes every edge ragged instead of evenly trimmed.
+
+**Start an effect from cards.** A shipped effect is mostly single large quads whose material is
+animated over the particle's life, with particle swarms only as accents
+(`references/shipped-effect-anatomy.md`). The card masters are for that:
+
+- Switches `Polar` (U becomes angle, V distance from the centre: a strip texture becomes a ring),
+  `ClampU` / `ClampV` (the texture does not repeat, so it can slide on and off the card),
+  `UseRamp` (colour from `ColorA/B/C` and `BandB/C` as in the flow masters; off, the particle
+  colour tints the texture's own brightness).
+- Scalars `TileU/V`, `OffsetU/V`, `BiasPowU/V` (squeeze toward one end), `NoiseTileU/V`,
+  `NoiseSpeedU/V`, `DistortU/V`, `OpacityHardness/Core/Base` and `EmissiveHardness/Core/Base`
+  (`pow(v, hardness) * core + v * base`: raise `OpacityBase` to 3 to 5 for a crisp edge),
+  `RampHeat`, `DetailTileU/V`, `DetailAmount`, `TextureUseAlpha`, `MaskUseAlpha`.
+- Dynamic parameters: slot 0 as everywhere (x Erode, y Boost) with **z and w the main texture's
+  UV offset**; slot 1 is x, y the noise offset, z extra distortion, w the detail offset. Slot 1
+  needs `"Write Parameter Index 1": "Float"` on the module before its inputs can be set.
+- The wipe: `ClampV`, and a curve on `Index 0 Param 4` from about 0.7 to -0.2 with a key at 20
+  percent of life. With `Polar` that is a ring expanding from the centre to the edge.
+- A card that must lie along a direction (a tail, a beam): renderer `"Alignment":
+  "CustomAlignment"` plus the module `/Niagara/Modules/Update/Renderers/Sprite/SpriteFacingAndAlignment`
+  in particle spawn with `{"WriteFacing": false, "WriteAlignment": true, "Sprite Alignment": [1, 0, 0]}`.
+  Leave `WriteFacing` on and the card vanishes, and can take the whole system with it.
+- For something continuous, respawn the card (burst of 1, `Loop Duration` 0.2, lifetime 0.4,
+  alpha up and down) and offset by `Particles.Age`, so two cards always cross-fade and nothing
+  lingers when the effect ends.
+
+`examples` has no card effect yet; the pattern is in the recipes under "Area skill".
 
 Every master reads particle colour and one dynamic parameter: **x = Erode** (0 to 1 dissolves the
 shape from its thin edges inward) and **y = Boost** (brightness multiplier). The panner masters also
@@ -189,7 +229,13 @@ with the Read tool. Config, in full, is at the top of `scripts/ue/vfx_shot.py`:
 ```
 
 - Start the action around 8 seconds in. Shaders compile on first use and earlier frames can
-  show nothing.
+  show nothing. After adding a master, or using one on a mesh for the first time, wait 20
+  seconds or more: a translucent material draws nothing at all until it has compiled.
+- `"time_dilation": 0.2` runs the world in slow motion (shot times stay in game seconds). Use it
+  for anything fast-moving: offscreen frames are long, and a world-space trail lags its emitter
+  by one frame, which shows as a gap behind the head.
+- A test rig that only moves the effect hides rotation bugs. For anything that depends on the
+  owner's direction (a projectile), also shoot it with the system rotated (`"rot"`).
 - The background is black, which suits additive effects. `"backdrop": true` adds a lit grey
   floor and wall for smoke and anything alpha-blended.
 - Trails and ribbons only exist while the emitter travels: give them a `swing` with an `arm`
@@ -202,6 +248,41 @@ with the Read tool. Config, in full, is at the top of `scripts/ue/vfx_shot.py`:
 
 Iterate against the stills: change numbers, rerun the job, reshoot. Give tuning as specific
 number changes, not adjectives.
+
+## Studying an existing effect or pack
+
+When the user has effects they like (a bought pack, an old project, a marketplace sample), read
+how they are built before designing your own. Everything here is read-only.
+
+```bash
+# 1. Materials, instances, textures, meshes. Rerun until log.txt has a "materials" line.
+VFX_STUDY_PACK=/Game/SomePack VFX_STUDY_OUT="C:/path/Project/Tools/vfx/study/SomePack" \
+"<UE>/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" "C:/path/Project.uproject" \
+  -ExecutePythonScript="<skill>/scripts/study/inspect_pack.py" -unattended -nosplash -nullrhi
+
+# 2. Niagara systems: a job that is only a "dump" list, TWO SYSTEMS PER JOB.
+bash <skill>/scripts/ue_run.sh "C:/path/Project.uproject" "C:/path/study/SomePack/dump_00.json"
+
+# 3. Read them.
+"$PY" -I <skill>/scripts/study/niagara_digest.py   study/SomePack/niagara study/SomePack/instances.json > digest.txt
+"$PY" -I <skill>/scripts/study/niagara_overview.py digest.txt > overview.txt     # one line per layer
+"$PY" -I <skill>/scripts/study/niagara_stats.py    study/SomePack/niagara study/SomePack/instances.json
+"$PY" -I <skill>/scripts/study/t3d_view.py         study/SomePack/t3d/M_Master.t3d   # a material, node by node
+powershell -File <skill>/scripts/study/contact_sheets.ps1 -In study/SomePack/tex -Out study/SomePack/sheets
+```
+
+- `others.json` from step 1 lists the system paths for step 2.
+- **Dump two systems per editor run.** Reading input values leaks memory in the experimental
+  toolset; thirteen large systems in one run took over 100 GB. Small batches release it.
+- Start with `overview.txt` (what the layers are and when they start) and the totals at the end
+  of `digest.txt` (which modules and materials carry the pack), then read two or three whole
+  systems in the digest, then the master material that most instances share.
+- Material functions and reroute nodes hide most of a big master from a graph walk; the T3D
+  export has everything, which is what `t3d_view.py` reads.
+- A pack's assets are the buyer's to use in their project, not yours to copy into a shared
+  skill or repository. Take the techniques and the numbers, not the textures or graphs.
+
+What one such study found is written up in `references/shipped-effect-anatomy.md`.
 
 ## Mobile and performance
 
@@ -223,6 +304,10 @@ separate skill: use `unreal-melee-combat` if it is installed.
   engine quirks. Read before writing or debugging a recipe.
 - `references/effect-recipes.md`: layer anatomy and starting values for common effects, the
   per-particle trick catalogue, material tricks, budgets. Read when designing an effect.
+- `references/shipped-effect-anatomy.md`: how a commercial combat effect pack is actually built,
+  measured from 33 systems: what the layers are, how few particles most of them use, the one
+  master material behind them, how Niagara animates it, the texture library. Read when an
+  effect looks amateur and you cannot say why, and before designing a skill-sized effect.
 - `references/runtime.md`: spawning, pooling and driving user parameters from C++ or Blueprint.
   Read when wiring an effect into gameplay.
 - `examples/impact/job.json`: a complete four-layer impact (flash, ring, sparks, smoke) that
