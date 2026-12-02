@@ -21,7 +21,7 @@ A small texture set covers a great deal:
 | ring | shockwaves, ripples, charge-up rings, ground decals |
 | smoke puffs, 4 to 8 variations in an atlas | smoke, dust, steam, clouds, with random frame per particle |
 | flame or wisp shapes in an atlas | fire, magic, energy |
-| tiling noise | scrolled through panner materials for beams, auras, trails, heat |
+| tiling noise | bends and erodes other textures in the card materials; offset by particle age |
 | hard chips or shards | debris, sparks with a silhouette |
 
 ## Layers
@@ -89,18 +89,17 @@ The four generated masters cover these:
 - **Soft particles** (`SoftParticles`, `SoftDistance`). Fades the quad where it meets geometry so
   the hard intersection line disappears. Turn it off on mobile and for tiny particles.
 - **Flipbook with frame blending.** `bSubImageBlend` on the renderer smooths a low frame count.
-- **Two scrolling layers times a mask** (the panner masters). A noise texture scrolled at two
-  speeds and multiplied flickers like energy; the mask gives it a silhouette (a soft line for a
-  beam, a ring for an aura). On a ribbon it is a trail or beam; on a single stretched quad it is
-  a slash or a pillar; on a ring mesh it is a shockwave band.
-- **Erode on a panner.** Driving Erode on a trail or slash makes it break up along the noise
+- **A texture slid by the particle** (the card masters). The main texture's UV offset is a curve
+  over particle life; a noise, offset per particle, bends it and eats its edges; a mask gives
+  the silhouette. On a ribbon it is a trail or beam; on a single stretched quad a slash or a
+  pillar; with `Polar` a shockwave ring.
+- **Erode along the noise.** Driving Erode on a trail or slash makes it break up along the noise
   instead of fading evenly.
 
-Write a new master, by extending `_build_sprite` / `_build_panner` in `scripts/ue/vfx_job.py`,
-when you need something these do not have: UV distortion from a second texture, a colour ramp
-lookup from greyscale, polar coordinates for radial scrolling, vertex offset, refraction, or lit
-smoke. Keep the dynamic parameter layout (x Erode, y Boost) so recipes stay interchangeable, and
-use the spare z and w for the new feature.
+Colour never lives in a material here, and nothing scrolls by clock time: see the four rules at
+the top of `SKILL.md`. Write a new master, by extending `_build_card` in
+`scripts/ue/vfx_job.py`, only for something these cannot do (vertex offset, refraction, lit
+flipbook smoke). Keep the dynamic parameter layout so recipes stay interchangeable.
 
 ## Effect anatomy with starting values
 
@@ -138,22 +137,24 @@ use the spare z and w for the new feature.
   3x, random rotation with slow spin, alpha 0 to 0.5 to 0, erode over the last 40 percent.
 
 ### Fire (looping)
-- Flames: 15 to 30 per second from a flame atlas, life 0.5 to 0.9, upward 100 to 200, size 60 to
-  120 shrinking toward the end, colour yellow-white to orange to red, additive or alpha with
-  emissive 3 to 6.
+- Flames: 15 to 30 per second, a greyscale flame or wisp shape on a `card_add` instance, life
+  0.5 to 0.9, upward 100 to 200, size 60 to 120 shrinking toward the end. Particle colour runs
+  yellow-white to orange to red with a multiplier of 3 to 6; the noise offset runs with age so
+  each flame licks, and Erode rises over the last third.
 - Embers: 3 to 8 per second, glow texture, tiny (4 to 8), life 1 to 2, upward with curl noise.
 - Smoke as above, starting where the flames end.
 
 ### Magic projectile and trail
+Read `trail-effect-anatomy.md` first: a trail's body should be a ribbon, and cards only accents.
 - Core: `SingleLoopingParticle` glow, emissive 5+, slight size pulse.
-- Trail: `LocationBasedRibbon` with a `panner_add` instance (noise scrolling along U, soft line
-  mask), width tapering over ribbon age.
+- Trail: `LocationBasedRibbon` with a `card_add` instance (noise offset along U by particle age,
+  soft line mask), width tapering over ribbon age.
 - Sparkles: 20 to 40 per second, tiny glows shed behind, life 0.3 to 0.6, small random velocity.
 - Impact: the impact recipe, tinted with the same `User.Tint`.
 
 ### Slash / melee arc
-- One quad or a curved mesh card with a `panner_add` instance: streak texture scrolled across
-  U, arc mask, Erode from 0 to 1 over 0.15 to 0.25 s so it tears away along the swing.
+- One quad or a curved mesh card with a `card_add` instance: streak texture slid across U by a
+  curve on the offset, arc mask, Erode from 0 to 1 over 0.15 to 0.25 s so it tears away along the swing.
 - A few sparks along the arc. Life under 0.3 s overall; slashes must be fast.
 
 ### Shockwave / ground ring
@@ -177,7 +178,7 @@ layers, most of them one particle, all `Loop Behavior` Once:
 Every layer gets a colour multiplier curve from 10 or more down to 1 in its first tenth.
 
 ### Aura / pickup glow (looping)
-- 1 persistent glow with a slow size pulse, a `panner_add` ring or column with slow scroll, and
+- 1 persistent glow with a slow size pulse, a `card_add` ring or column whose noise offset runs slowly with age, and
   a few rising motes (`HangingParticulates` or low `SpawnRate`).
 
 ## Timing

@@ -16,26 +16,49 @@ description: >-
   post-process and mesh-surface materials unrelated to effects.
 ---
 
-# Unreal VFX: quads, textures, per-particle tricks
+# Unreal VFX: greyscale textures on quads, animated by the particle
 
-Most game VFX is not simulation. It is a handful of textures drawn on camera-facing quads, with
-each particle given its own size, rotation, colour, frame and dissolve over its life. An effect
-that reads well is three to six such layers timed against each other. This skill builds exactly
-that, and builds it from files, so effects are reviewable, repeatable and tunable by editing
-numbers rather than by clicking through the Niagara editor.
+Most game VFX is not simulation. It is a few greyscale textures drawn on quads, and everything
+that makes them read as fire, smoke or a slash is done by the particle that carries the quad.
+An effect that reads well is three to six such layers timed against each other.
+
+## The four rules
+
+These are how effect artists work in every engine. An effect that breaks them looks amateur
+however much tuning it gets, so check a design against them before building anything.
+
+1. **Never colour a texture.** Textures are greyscale ingredients: a shape, a mask, a noise, a
+   gradient. Colour comes from the particle (`Color` in Niagara), so one texture serves every
+   element and a colour change is a number, not a repaint. The materials here have no colour
+   parameters on purpose.
+2. **Glow is HDR particle colour.** Multiply the particle colour above 1 (3 to 10 for a body,
+   up to 60 for a one-frame flash) and let bloom do the rest. Do not paint glow into a texture.
+3. **Movement comes from the particle's life, not from a clock.** Texture UV offsets, erosion
+   and distortion are dynamic material parameters driven by curves over particle age, plus size,
+   rotation and colour curves. The materials have no time node, so an effect pauses, slows and
+   replays exactly, and a one-shot never shows a texture scrolling at a constant speed.
+4. **Noise breaks the pattern.** A second texture offsets the first one's UVs and eats its
+   edges; each particle gets its own noise offset so no two match.
+
+Use the user's texture pack before generating anything. A bought effect pack almost always
+ships better greyscale ingredients than `vfx_tex.py` can draw; copy what is needed into the
+project's own folder (never edit the pack) and show the user the textures before building with
+them. Generated shapes are for projects that have nothing.
 
 Niagara, material and texture assets are binary; you cannot write them directly. The scripts here
 drive the editor headlessly instead. One JSON **job** file describes textures, materials and
-systems; one command applies it and reports back.
+systems; one command applies it and reports back. Some users prefer to build in the Niagara
+editor themselves; then use the skill to inspect, dump and shoot, and give them steps instead.
 
 ## Workflow
 
 1. **Design the layers before touching anything.** Name the effect's beats and what each layer is
    (flash, core, sparks, smoke, ring, debris, light). `references/effect-recipes.md` has the
    anatomy of common effects with starting values, and the catalogue of per-particle tricks.
-2. **Get textures.** Use the user's pack if they have one, generate the staples, or both.
-   `scripts/vfx_tex.py` packs variations or frames into a SubUV atlas and generates glow, ring,
-   spark and tiling noise. Look at the result with the Read tool before importing.
+2. **Get textures.** Use the user's pack if they have one (see "Studying an existing effect or
+   pack" for contact sheets to choose from); otherwise `scripts/vfx_tex.py` packs variations or
+   frames into a SubUV atlas and generates glow, ring, spark and tiling noise. Look at each
+   texture with the Read tool, and show the user, before building on it.
 3. **Write the job.** Start from `examples/impact/job.json`. Put the job in the project
    (for example `<Project>/Tools/vfx/<effect>/job.json`) so it is versioned with the game.
 4. **Run it.** `bash scripts/ue_run.sh <Project.uproject> <job.json>` (about 15 seconds).
@@ -89,49 +112,38 @@ PY="C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/ThirdParty/Python3/Win64/
 
 ## Materials
 
-The job creates its master materials once in `/Game/VFX/Materials` and any number of instances.
-Prefer a new instance over a new master.
+The job creates four master materials once in `/Game/VFX/Materials` and any number of instances.
+None has a colour parameter or a time node: colour, brightness and every movement come from the
+particle. Prefer a new instance over a new master.
 
 | `master` key | Use | Texture parameters |
 |---|---|---|
-| `sprite_add` | glows, sparks, flashes, fire cores | `Texture` (SubUV aware) |
-| `sprite_alpha` | smoke, dust, debris, anything that should darken | `Texture` |
-| `panner_add` / `panner_alpha` | beams, trails, shockwave bands, auras: two scrolling layers times a mask | `Texture`, `Noise`, `Mask` |
-| `sprite_flow` | stylized fire, smoke, magic: one plain mask that scrolling noise bends and eats into, painted by a three-colour ramp. Nothing is a fixed drawing, so every particle is a different, moving shape | `Texture` (mask, alpha = height), `Noise` |
-| `mesh_flow` | the same on a mesh shell (a sphere round a projectile, a dome): the flow runs along the mesh's Z, the shell is whole at +Z and eaten open toward -Z, and the silhouette is eaten ragged. Works from position on the mesh, not its UVs. Single-sided | `Noise` |
-| `card_alpha` / `card_add` | the animated card: one texture slid, bent and wiped across a single quad, ribbon or mesh by curves on the particle. Shockwave rings, sweeps, comet tails, beams, slashes. Polar UVs, clamp, UV bias, noise distortion, mask, separate opacity and glow contrast, optional three-colour ramp | `Texture`, `Noise`, `Mask`, `Detail` |
-| `sprite_toon` | flat cel look: a height-map texture cut into a hard silhouette and three flat colour bands | `Texture` (SubUV aware, alpha = height) |
+| `sprite_add` / `sprite_alpha` | swarm particles: sparks, embers, glows, smoke puffs, debris. SubUV aware | `Texture` |
+| `card_add` / `card_alpha` | everything that moves inside the quad: one texture slid, bent and wiped across a sprite, ribbon or mesh by the particle. Flames, shockwave rings, sweeps, beams, slashes, trails | `Texture`, `Noise`, `Mask`, `Detail` |
 
-Shared by the first four: scalars `EmissiveBoost`, `ErodeSoftness`, `SoftDistance`, the switch
-`SoftParticles`, and the colour `HotColor`, which is added where the shape is strongest (red
-particle colour plus a yellow `HotColor` gives a red body with yellow cores; black, the default,
-turns it off).
-Panner extras: `MainTileU/V`, `MainSpeedU/V`, `NoiseTileU/V`, `NoiseSpeedU/V`, `NoiseAmount`,
-`TextureUseAlpha`.
-Flow and toon: colours `ColorA` (rim), `ColorB` (body), `ColorC` (heart), thresholds `BandB` and
-`BandC`, and for flow `BandSoftness`, `NoiseTile`, `NoiseSpeedU/V`, `DistortAmount`, `NoiseAmount`.
-`mesh_flow` adds `MeshSize` (the mesh's extent in cm), `OpenAt` (0 tail to 1 nose: where the shell
-starts to open), `OpenWidth` and `EdgeAmount` (how far the noise eats in from the silhouette).
-Particle colour multiplies the ramp, so one set of textures serves every element: copy the
-instances and change three colours. In the flow masters dynamic parameter z and w are a noise
-offset: give each particle its own (`frac(Particles.UniqueID * 0.618)`) so no two match. A
-constant Erode of about 0.25 on a shell makes every edge ragged instead of evenly trimmed.
+Additive only brightens (fire, energy, sparks); alpha can darken and cover (smoke, dust).
 
-**Start an effect from cards.** A shipped effect is mostly single large quads whose material is
-animated over the particle's life, with particle swarms only as accents
-(`references/shipped-effect-anatomy.md`). The card masters are for that:
+All four: scalars `EmissiveBoost`, `ErodeSoftness`, `SoftDistance`, switch `SoftParticles`, and
+dynamic parameter slot 0 with **x = Erode** (0 to 1 dissolves the shape from its thin edges
+inward) and **y = Boost** (brightness multiplier). Drive them with the
+`DynamicMaterialParameters` module: `Index 0 Param 1` is Erode, `Index 0 Param 2` is Boost. If
+you add that module, set Param 2 to 1, because it writes all four values and the default 0 turns
+the particle black.
 
-- Switches `Polar` (U becomes angle, V distance from the centre: a strip texture becomes a ring),
-  `ClampU` / `ClampV` (the texture does not repeat, so it can slide on and off the card),
-  `UseRamp` (colour from `ColorA/B/C` and `BandB/C` as in the flow masters; off, the particle
-  colour tints the texture's own brightness).
+The card masters add:
+
+- Switches `Polar` (U becomes angle, V distance from the centre: a strip texture becomes a ring)
+  and `ClampU` / `ClampV` (the texture does not repeat, so it can slide on and off the card).
 - Scalars `TileU/V`, `OffsetU/V`, `BiasPowU/V` (squeeze toward one end), `NoiseTileU/V`,
-  `NoiseSpeedU/V`, `DistortU/V`, `OpacityHardness/Core/Base` and `EmissiveHardness/Core/Base`
+  `DistortU/V`, `OpacityHardness/Core/Base` and `EmissiveHardness/Core/Base`
   (`pow(v, hardness) * core + v * base`: raise `OpacityBase` to 3 to 5 for a crisp edge),
-  `RampHeat`, `DetailTileU/V`, `DetailAmount`, `TextureUseAlpha`, `MaskUseAlpha`.
-- Dynamic parameters: slot 0 as everywhere (x Erode, y Boost) with **z and w the main texture's
-  UV offset**; slot 1 is x, y the noise offset, z extra distortion, w the detail offset. Slot 1
-  needs `"Write Parameter Index 1": "Float"` on the module before its inputs can be set.
+  `DetailTileU/V`, `DetailAmount`, `TextureUseAlpha`, `MaskUseAlpha` (0 for textures whose shape
+  is in RGB, which is most of a bought pack).
+- Dynamic parameters: slot 0 **z and w are the main texture's UV offset**; slot 1 is x, y the
+  noise offset, z extra distortion, w the detail offset. Slot 1 needs
+  `"Write Parameter Index 1": "Float"` on the module before its inputs can be set.
+- Moving flames or energy: offset the noise by age, with a per-particle start so no two match:
+  `"Index 1 Param 2": {"hlsl": "frac(Particles.UniqueID * 0.618) - Particles.Age * 1.5"}`.
 - The wipe: `ClampV`, and a curve on `Index 0 Param 4` from about 0.7 to -0.2 with a key at 20
   percent of life. With `Polar` that is a ring expanding from the centre to the edge.
 - A card that must lie along a direction (a tail, a beam): renderer `"Alignment":
@@ -142,21 +154,17 @@ animated over the particle's life, with particle swarms only as accents
   alpha up and down) and offset by `Particles.Age`, so two cards always cross-fade and nothing
   lingers when the effect ends.
 
-`examples` has no card effect yet; the pattern is in the recipes under "Area skill".
-
-Every master reads particle colour and one dynamic parameter: **x = Erode** (0 to 1 dissolves the
-shape from its thin edges inward) and **y = Boost** (brightness multiplier). The panner masters also
-read **z and w as a UV offset** on the main texture (`Index 0 Param 3` and `4`); a curve on z slides
-the texture along a ribbon as it ages. Drive them with the
-`DynamicMaterialParameters` module: `Index 0 Param 1` is Erode, `Index 0 Param 2` is Boost. If you
-add that module, set Param 2 to 1, because it writes all four values and the default 0 turns
-the particle black.
+A pack's own master material can be used instead: give an instance `"master": "/Game/.../M_Pack"`
+and its parameters by name. Dump one of the pack's systems first to learn which dynamic
+parameter slot drives what.
 
 Instance: `{"name": "MI_VFX_Smoke", "master": "sprite_alpha", "params": {"Texture": "/Game/VFX/Textures/T_VFX_SmokeAtlas", "SoftDistance": 60}}`.
 Number means scalar, `true`/`false` a switch, a `/Game/...` string a texture, a list a colour.
 `"rebuild_masters": true` regenerates the masters after you change the generator.
 
-More material tricks (and when to write a new master): `references/effect-recipes.md`.
+A stylized look (flat colour bands, outlines) is a separate pass on top of an effect that
+already reads well: get shape, timing and motion right first. More material notes:
+`references/effect-recipes.md`.
 
 ## Niagara systems
 
@@ -282,7 +290,18 @@ powershell -File <skill>/scripts/study/contact_sheets.ps1 -In study/SomePack/tex
 - A pack's assets are the buyer's to use in their project, not yours to copy into a shared
   skill or repository. Take the techniques and the numbers, not the textures or graphs.
 
-What one such study found is written up in `references/shipped-effect-anatomy.md`.
+- From Git Bash, a `/Game/...` value in an environment variable is rewritten into a Windows path
+  before the editor sees it, and the study then finds nothing (`materials 0` in log.txt). Put
+  `export MSYS2_ENV_CONV_EXCL=VFX_STUDY_PACK` first.
+- The study and a `dump` only read, so they can run while the user has the editor open. Shots
+  cannot: they save a temporary level into the project.
+- **To change an effect someone made by hand, patch it** (a `"patch"` job, see
+  `references/niagara-scripting.md`) instead of rebuilding it: dump it, change the named inputs,
+  back the asset up first.
+
+What two such studies found is written up in `references/shipped-effect-anatomy.md` (a combat
+pack: cards and swarms) and `references/trail-effect-anatomy.md` (a fire trail: ribbon and
+procedural flames).
 
 ## Mobile and performance
 
@@ -304,6 +323,10 @@ separate skill: use `unreal-melee-combat` if it is installed.
   engine quirks. Read before writing or debugging a recipe.
 - `references/effect-recipes.md`: layer anatomy and starting values for common effects, the
   per-particle trick catalogue, material tricks, budgets. Read when designing an effect.
+- `references/trail-effect-anatomy.md`: why a trail made of aligned cards looks like a fan of
+  identical lines, and how a shipped fire trail avoids it: a ribbon dissolved by a height map,
+  small procedural masked flames coloured by temperature. Also what changes when an effect rides
+  a fast projectile. Read before building anything that follows a moving emitter.
 - `references/shipped-effect-anatomy.md`: how a commercial combat effect pack is actually built,
   measured from 33 systems: what the layers are, how few particles most of them use, the one
   master material behind them, how Niagara animates it, the texture library. Read when an

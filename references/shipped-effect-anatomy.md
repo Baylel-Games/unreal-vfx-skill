@@ -276,8 +276,8 @@ to scroll a texture over.
   debris and dust on top.
 - **Animate with offset curves.** Slide a clamped gradient across a card or ribbon with a curve
   on a dynamic parameter, key at 20 percent of life. The `card_alpha` and `card_add` masters are
-  built for this (offset on `Index 0 Param 3` and `4`); the flow masters scroll by time instead,
-  which is right for something that burns continuously and wrong for a one-shot.
+  built for this (offset on `Index 0 Param 3` and `4`), and like the pack's master they have
+  no time node at all.
 - **Overdrive the first tenth.** A colour multiplier curve from 10 or more down to 1 on every
   layer, alpha full at birth.
 - **Reuse a few noises everywhere** and reshape contrast per instance, instead of generating a

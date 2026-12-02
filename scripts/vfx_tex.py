@@ -11,7 +11,7 @@ Commands
         art drawn on a black background. Prints the grid to put in the renderer's SubImageSize.
   shape KIND OUT.png [--size N]       generate a starter texture: glow | ring | spark | noise | band | streaks | blade
         glow/ring/spark are white with the shape in alpha (sprites). noise is tiling greyscale
-        in RGB (import it as kind "tile" and scroll it in a panner material). band is a soft
+        in RGB (import it as kind "tile" and slide it in a card material). band is a soft
         line across V in RGB, the Mask for ribbons and beams.
 
 Reads 8-bit non-interlaced PNG (grey, grey+alpha, RGB, RGBA, palette). Writes 8-bit RGBA.

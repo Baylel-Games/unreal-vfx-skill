@@ -180,7 +180,7 @@ Notes that save a rerun:
   `NiagaraDecalRendererProperties`. Light, decal and component renderers force the emitter to CPU.
 - For a flipbook: `SubImageSize` matching the atlas, a `SubUVAnimation` module, and that module's
   `Sprite Renderer` input set to `{"renderer": 0}`. All three, or the frames do not advance.
-- Mesh cards (a ring, cone, cylinder or plane with a panner material) use the mesh renderer: set
+- Mesh cards (a ring, cone, cylinder or plane with a card material) use the mesh renderer: set
   `Meshes` on it. Dump a mesh emitter (`UpwardMeshBurst`) once to see the exact property shape.
 
 ## Emitter and system properties
@@ -193,6 +193,31 @@ every field. GPU emitters need fixed bounds.
 Looping, duration and delay are not properties; they are inputs on the `EmitterState` module
 (`Loop Behavior`: `Once`, `Infinite`, `Multiple`; `Loop Duration`; `Loop Delay`). To delay a
 layer, set `"UseLoopDelay": true` and `Loop Delay`, or give the burst a `Spawn Time`.
+
+## Patching an existing system
+
+To change a few inputs on a system someone built by hand, without rebuilding it:
+
+```json
+{"patch": [{"system": "/Game/VFX/NS_Hand_Made", "edits": [
+  {"emitter": "Flames", "stack": "emitter_update", "module": "SpawnPerUnit", "inputs": {"Max Movement Threshold": 20000}}]}]}
+```
+
+Dump the system first for the exact emitter, module and input names. Everything not named is left
+alone. Back the asset up before patching: it is saved in place.
+
+- An edit can carry `"properties"` instead of (or as well as) a module: emitter properties such as
+  `{"emitter": "Trail", "properties": {"bIsEnabled": true}}` to switch an emitter on or off.
+- Inputs of a Set Variables module are named after what they set (`Particles.SpriteSize`), and the
+  module's own name carries an id (`SetVariables_2F7A...`); both are in the dump. To change part of
+  a long expression, read it from the dump, replace the numbers and send the whole expression
+  back as `{"hlsl": "..."}`.
+- Switching on a GPU ribbon emitter crashed the headless editor once, in the compile check after
+  the edits had already saved. Look at the result and render a still before trusting the asset.
+
+- **Spawn Per Unit stops above a speed.** Its Max Movement Threshold is a speed in cm/s (there to
+  ignore teleports). An effect tuned on a slow test rig draws nothing on a faster projectile, with
+  no error: raise the threshold above the fastest carrier.
 
 ## Inspecting
 
@@ -267,7 +292,7 @@ Each of these compiled and reported `"ok": true`, and was only found by looking.
   is enormous. Anything scaled by it needs a cap, for example
   `Engine.Owner.Velocity * (-0.2 * min(1.0, 2500.0 / max(length(Engine.Owner.Velocity), 1.0)))`.
 - **Material instances remember.** An instance is updated in place, so a parameter you delete
-  from the job keeps its last value. To turn something off, set it (`"HotColor": [0, 0, 0]`).
+  from the job keeps its last value. To turn something off, set it (`"DetailAmount": 0`).
 - **Layers drawn in the wrong order.** Translucent layers of one system are sorted by distance,
   so a smoke quad can cover a flame. Give each renderer a `"SortOrderHint"`; higher draws later.
 - **A translucent material on a mesh draws nothing until its shaders have compiled**, which the
@@ -295,10 +320,10 @@ Each of these compiled and reported `"ok": true`, and was only found by looking.
   modules that remain (`InitializeParticle`, colour, dynamic parameters) work unchanged.
   `ScaleMeshSize` replaces `ScaleSpriteSize`.
 - The stock shapes' UVs are split and mirrored, so a texture scrolled over the engine sphere
-  shows seams. Use the `mesh_flow` master, which works from position on the mesh, or a mesh
-  authored with clean UVs.
-- A two-sided translucent mesh sorts triangle by triangle and shows blocky seams. Keep mesh
-  materials single-sided (`mesh_flow` is).
+  shows seams. Use a mesh authored with clean UVs (effect packs ship rings, arcs and domes).
+- A two-sided translucent closed mesh sorts triangle by triangle and shows blocky seams. The
+  generated masters are two-sided, which suits cards and open meshes; for a closed shell use a
+  single-sided material.
 - When extending a master for meshes: the mesh-local position (`PreSkinnedPosition`) exists
   only in the vertex shader and must pass through a `VertexInterpolator`; a `ComponentMask`
   node's channel flags are not all off by default, so set all four.

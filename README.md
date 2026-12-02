@@ -1,13 +1,13 @@
 # unreal-vfx
 
-A Claude skill for building Unreal Engine VFX the way most game effects are made: quads, a small set of textures, and per-particle tricks in Niagara. It scripts the whole pipeline headlessly from one JSON job file, so effects are built and tuned by editing numbers instead of clicking through the Niagara editor.
+A Claude skill for building Unreal Engine VFX the way most game effects are made: greyscale textures on quads, coloured and animated by the particle in Niagara. It scripts the whole pipeline headlessly from one JSON job file, so effects are built and tuned by editing numbers instead of clicking through the Niagara editor.
 
 - `SKILL.md`: the skill. Workflow, running jobs, textures, materials, the Niagara recipe format, and what a run does and does not prove.
 - `scripts/vfx_tex.py`: packs PNGs into a SubUV atlas and generates starter shapes (glow, ring, spark, tiling noise). Standard library only, so it runs on Unreal's bundled Python.
 - `scripts/ue_run.sh`: runs a job in a headless editor and prints the result.
 - `scripts/ue_shot.sh`: renders systems offscreen to PNG stills, so the effect can be looked at.
-- `scripts/ue/vfx_job.py`: the Unreal-side runner. Imports textures, generates four master particle materials and their instances, creates or rebuilds Niagara systems, then checks compile state and stack errors.
-- `references/`: the recipe format and engine quirks, effect design notes with starting values, and how to spawn and drive the effects from gameplay code.
+- `scripts/ue/vfx_job.py`: the Unreal-side runner. Imports textures, generates four master particle materials (sprite and card, additive and alpha; no colour and no clock in any of them) and their instances, creates or rebuilds Niagara systems, then checks compile state and stack errors.
+- `references/`: the recipe format and engine quirks, effect design notes with starting values, two studies of how shipped effect packs are built (techniques and numbers only, no pack assets), and how to spawn and drive the effects from gameplay code.
 - `examples/impact/job.json`: a four-layer impact effect (flash, ring, sparks, smoke).
 
 ## Requirements
