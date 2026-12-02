@@ -326,7 +326,9 @@ separate skill: use `unreal-melee-combat` if it is installed.
 - `references/trail-effect-anatomy.md`: why a trail made of aligned cards looks like a fan of
   identical lines, and how a shipped fire trail avoids it: a ribbon dissolved by a height map,
   small procedural masked flames coloured by temperature. Also what changes when an effect rides
-  a fast projectile. Read before building anything that follows a moving emitter.
+  a fast projectile, how to assemble a new effect from a pack's own emitters, and what goes wrong
+  turning a masked material translucent. Read before building anything that follows a moving
+  emitter, and before changing a pack material's blend mode.
 - `references/shipped-effect-anatomy.md`: how a commercial combat effect pack is actually built,
   measured from 33 systems: what the layers are, how few particles most of them use, the one
   master material behind them, how Niagara animates it, the texture library. Read when an

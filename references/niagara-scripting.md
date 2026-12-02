@@ -206,6 +206,10 @@ To change a few inputs on a system someone built by hand, without rebuilding it:
 Dump the system first for the exact emitter, module and input names. Everything not named is left
 alone. Back the asset up before patching: it is saved in place.
 
+- The patch item itself can carry `"user"` (user parameters to add, same form as in a system
+  recipe) and `"add_emitters"` (emitter recipes whose `template` may be any emitter asset path,
+  for example a pack's own). User parameters are added first: an emitter that reads a `User.*`
+  value the system lacks gets it created at 0 and draws nothing.
 - An edit can carry `"properties"` instead of (or as well as) a module: emitter properties such as
   `{"emitter": "Trail", "properties": {"bIsEnabled": true}}` to switch an emitter on or off.
 - Inputs of a Set Variables module are named after what they set (`Particles.SpriteSize`), and the

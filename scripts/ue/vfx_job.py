@@ -1022,6 +1022,16 @@ def patch_system(item):
     if not unreal.EditorAssetLibrary.does_asset_exist(path):
         err("patch: no such system " + path)
         return
+    users = []
+    for u in item.get("user", []):
+        kind = u.get("type", "float")
+        users.append({"name": u["name"], "type": {"classStructOrEnum": {"refPath": USER_STRUCTS[kind]}},
+                      "defaultValue": plain(kind, u.get("value", 0), USER_STRUCTS)})
+    if users:
+        tool("AddUserVariables", {"system": {"refPath": system}, "variablesToAdd": users}, what=path)
+    for em in item.get("add_emitters", []):
+        # an emitter from any emitter asset (a pack's own, by its /Game path), then the usual ops
+        build_emitter(system, em)
     for edit in item.get("edits", []):
         stack = Stack(system, edit.get("emitter", ""))
         if edit.get("properties"):

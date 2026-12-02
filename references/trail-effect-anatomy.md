@@ -1,7 +1,8 @@
 # How a shipped fire trail is built, and why cards on a path look fake
 
 Contents: the fan problem · anatomy of a shipped sword trail · the ribbon and its erosion ·
-procedural masked flames · the accent layers · what to copy · effects carried by a projectile
+procedural masked flames · the accent layers · what to copy · effects carried by a projectile ·
+assembling a new effect from a pack's parts · changing a masked flame to a soft one
 
 Measured from a commercial fire and lava effect pack (one sword-trail system: four emitters, three
 materials) and from a hand-made trail that had the problem this file is about. Read it before
@@ -134,3 +135,52 @@ Found while putting a trail effect on a fast projectile:
   metre or more ahead of the hand, and include a camera-facing layer.
 - **Attached to a hand for a punch** the same effect draws a wall of fire sized by the fist's arc,
   not by the effect: a trail effect wants a carrier that travels.
+
+## Assembling a new effect from a pack's parts
+
+A flame ball was built from the same pack without inventing a layer: its ball projectile copied
+whole (molten core mesh, smoke ribbon, droplets, chips), plus the pack's own fire emitter added
+twice and its spark emitter once.
+
+- **Look for the pack's standalone emitter assets** (a folder of them beside the systems). The
+  job's `add_emitters` takes any emitter asset by its `/Game` path as the template, with the usual
+  module ops, so a pack's fire emitter can be dropped into another system.
+- **Copy the system first** (duplicate the asset into the project's own folder) and patch the
+  copy. Never edit the pack.
+- **An added emitter's user parameters arrive at 0.** The emitter reads `User.*` values the new
+  system does not have; they are created empty and the emitter draws nothing, with no error. Add
+  them through the patch's `"user"` list **before** the emitters, with the values the pack's own
+  systems use (dump one to read them).
+- **One emitter, two roles, by space.** The same fire emitter in local space is a shell that
+  stays on the ball; in world space it is a wake left behind. Give each its own spawn rate,
+  lifetime and a sphere to spawn in.
+- **Keep the accents that give weight.** Droplets and chips that fall and bounce say something
+  solid went past; cutting them because they "read as lava" makes fire weightless. Lower their
+  rates instead (about a third, and cut any launch burst) and ask before removing a layer.
+- First build: the flames were far too small to read (a default scale meant for another effect).
+  Check size against the carrier before anything else.
+
+## Changing a masked flame to a soft one
+
+Asked for after the dithered flames looked grainy on a fast projectile. It took six attempts;
+these are the things that were wrong, in the order they should have been checked.
+
+- **Render the mask on its own first.** Wire the mask to emissive with opacity 1 and look at a
+  still. That one picture showed the shape was right and the fault was elsewhere; four attempts
+  had been spent reasoning about its values instead.
+- **Check what every connect call returns.** Nodes added between an existing node and an output
+  were assumed connected. Log each result, and step back through reroute nodes to the real source
+  before connecting from it.
+- **A dithered flame's colour can be hundreds of times white.** That is fine when a pixel is on or
+  off; as translucency, 5 percent of it is still a solid colour and the whole quad shows.
+  Compress it (`e / (1 + e / max)`, max about 3 to 9) before using it with real opacity.
+- **With Substrate on, a translucent copy covered what was behind it** whatever its opacity: the
+  gaps drew black once the colour was fixed. Check `r.Substrate` in the project's engine config.
+  Additive blending, with the colour multiplied by the mask in the material, gave soft flames
+  with nothing covered.
+- **Dither grain is at its worst in a still.** A high-resolution screenshot is one frame with no
+  temporal history, so it overstates what the player sees. Say so when showing one.
+- **It is a different look, not the same look minus the grain.** Additive flames are more
+  see-through and glow more; masked ones are solid and punchy. Shown both, the user went back to
+  the masked version. Keep the original, make the soft one a switch, and compare before
+  replacing.
